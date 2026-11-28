@@ -1,0 +1,68 @@
+{
+    "name": "PBR_STM32_FDCAN",
+    "version": "1.4.0",
+    "description": "CAN-FD library for newer families of the STM32. Specifically for Purdue Baja Racing's Custom DAQ system",
+    "keywords": [
+        "can",
+        "can-fd",
+        "fdcan",
+        "bxcan",
+        "stm32",
+        "stm32g4",
+        "stm32c0",
+        "stm32h7",
+        "stm32g0",
+        "timesync"
+    ],
+    "frameworks": "arduino",
+    "platforms": "ststm32",
+    "headers": "PBR_STM32_FDCAN.h",
+    "build": {
+        "srcDir": "src",
+        "includeDir": "src"
+    },
+    "examples": [
+        {
+            "name": "Transmit",
+            "base": "examples/Transmit",
+            "files": [
+                "Transmit.ino"
+            ]
+        },
+        {
+            "name": "Receive",
+            "base": "examples/Receive",
+            "files": [
+                "Receive.ino"
+            ]
+        },
+        {
+            "name": "Read-Write_with_filters",
+            "base": "examples/Read-Write_with_filters",
+            "files": [
+                "Read-Write_with_filters.ino"
+            ]
+        },
+        {
+            "name": "TimeSync_Server",
+            "base": "examples/TimeSync_Server",
+            "files": [
+                "TimeSync_Server.ino"
+            ]
+        },
+        {
+            "name": "TimeSync_Client",
+            "base": "examples/TimeSync_Client",
+            "files": [
+                "TimeSync_Client.ino"
+            ]
+        },
+        {
+            "name": "ErrorHandling",
+            "base": "examples/ErrorHandling",
+            "files": [
+                "ErrorHandling.ino"
+            ]
+        }
+    ]
+}
