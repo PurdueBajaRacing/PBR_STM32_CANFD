@@ -13,7 +13,7 @@ Links to repositories that have helped with this:
 https://github.com/nopnop2002/Arduino-STM32-CAN <br>
 https://github.com/J-f-Jensen/libraries/tree/master/STM32_CAN <br>
 https://github.com/jiauka/STM32F1_CAN <br>
-https://github.com/pazi88/STM32_CAN
+https://github.com/pazi88/STM32_CAN <br>
 https://github.com/duckylotl/STM32_CAN/tree/FDCAN
 
 STM32 core: https://github.com/stm32duino/Arduino_Core_STM32
@@ -80,31 +80,15 @@ setCommonClockDiv(uint8_t div);       //default: 1
 
 #### Start / Stop bus
 
-Before using library commands, begin must be called.
+Before using library commands, begin must be called. For FDCAN devices a 2nd argument may be passed to specify the baud rate for the data phase for switched CAN-FD mode (`FD_BRS`).
 ```Cpp
-Can1.begin();
+Can1.setFrameFormat(STM32_CAN::FD_BRS);
+Can1.begin(500000, 1000000); // 500kbps with 1mbps BRS
 ```
-Optionally baud rate may be passed to start bus right away.
-```Cpp
-Can1.begin(500000);
-```
-Or set baud rate by using.
-```Cpp
-Can1.setBaudRate(500000);
-```
-500 kbit/s in this case.
-
-`setBaudRate()` may be called before or after begin. Bus starts once begin is called and baud rate settings are valid.
 
 `begin()` and `setBaudRate()` will return `true` if bus was started successfully.
 
 `setBaudRate()` may also be called while running to change baudrate.
-
-For FDCAN devices a 2nd argument may be passed to specify the baud rate for the data phase for switched CAN-FD mode.
-```Cpp
-Can1.begin(500000, 1000000);
-Can1.setBaudRate(500000, 1000000);
-```
 
 Call
 ```Cpp
@@ -176,7 +160,7 @@ If filter banks are shared, the argument is ignored and there is only a single a
 
 bxCAN devices with a single CAN have 14, dual CAN devices 28. Driver does split the 28 into 14 for each CAN instance.
 
-For FDCAN devices the filter bank count depends on ID type. Typically there are 28 banks for standard IDs and 14 for extended.
+For FDCAN devices the filter bank count depends on ID type. Typically there are 28 banks for standard IDs and 8 for extended.
 
 
 ### Main loop
@@ -194,6 +178,7 @@ typedef struct CAN_message_t {
     //only on FDCAN devices
     bool fd_frame = false;
     bool fd_rateswitch = false;
+    bool tx_event = false; // capture a hardware TX timestamp for this frame (used by time sync)
   } flags;
   uint8_t len = 8;         // length of data
   //buf size is 64 on FDCAN devices
@@ -201,6 +186,7 @@ typedef struct CAN_message_t {
   int8_t mb = 0;           // used to identify mailbox reception
   uint8_t bus = 1;         // used to identify where the message came (CAN1, CAN2 or CAN3)
   bool seq = 0;            // sequential frames
+  uint8_t marker = 0;      // FDCAN only: message marker echoed in the TX event (used by time sync)
 } CAN_message_t;
 ```
 
@@ -222,36 +208,60 @@ Can1.write(CAN_msg);
 This will return true if there room in the send queue.
 
 ## Time synchronization (FDCAN only)
-Lets a server learn *when* something happened on a client, to a few tens of microseconds, using only classic CAN 2.0 frames.
+Lets a server learn *when* something happened on a client, to a few tens of microseconds, over Classic CAN 2.0 or CAN-FD frames.
 Clients never need to know the server's time. No callbacks or polling are needed in the sketch.
 
 ```Cpp
 // Server
-Can.timeSyncServer();              // before begin(). Optional: period in ms (default 20), sync ID (default 0x000)
-Can.begin(500000);
+Can.setFrameFormat(STM32_CAN::FD_BRS); // optional: enable if clients send CAN-FD event frames
+Can.timeSyncServer();                  // before begin(). Optional: period in ms (default 20), sync ID (default 0x000)
+Can.begin(1000000, 5000000);
 TimeSyncEvent ev;
 while (Can.getTimeSyncEvent(ev)) { /* ev.id, ev.extended, ev.len, ev.data[], ev.time_us */ }
 
 // Client
-Can.timeSyncClient();              // before begin()
-Can.begin(500000);
-Can.markEvent(0x123);              // or markEvent(0x123, bytes, count) with up to 5 data bytes. Safe from an interrupt.
+Can.setFrameFormat(STM32_CAN::FD_BRS); // optional: required if calling markEvent(..., fd = true)
+Can.timeSyncClient();                  // before begin()
+Can.begin(1000000, 5000000);
+
+// Classic CAN event (up to 5 user bytes; fd defaults to false)
+Can.markEvent(0x123);
+Can.markEvent(0x123, bytes, 4);
+
+// CAN-FD event (up to 61 user bytes; fd = true, uses BRS if configured)
+Can.markEvent(0x101, fdBytes, 12, true);
+
+// Deferred / ISR timestamping (captures exact sample instant before sensor read or ISR exit)
+uint16_t sampleTs = Can.timestampNow();
+Can.markEventAt(sampleTs, 0x101, fdBytes, 12, true);
+
+// intentionally non-synced frame using the same 3-byte header (seq = 0, delta = -32768)
+Can.markUnsyncedEvent(0x200, bytes, count);
 ```
 `ev.time_us` is in the server's `micros()` timebase and wraps like `micros()`. See the `TimeSync_Server` and `TimeSync_Client` examples.
 
-How it works: the server sends a 1 byte sync frame every period. Every node latches its FDCAN timestamp counter at the start of
-that frame in hardware. When a client marks an event it sends a frame with its own CAN ID whose first 3 data bytes are
-{sync sequence, ticks since that sync}. The client's clock offset cancels out, and the server converts its own hardware TX
-timestamp of that sync to `micros()` and adds the delta. The frame can be sent any time later, queueing delay does not matter.
+**How it works:**
+1. The server broadcasts a 1-byte Classic CAN sync frame (`syncId`, default `0x000`) every period carrying a sequence byte (`0x00`–`0xFF`). Every node latches its 16-bit FDCAN timestamp counter at the start-of-frame (SOF) of that bus edge in hardware.
+2. When a client marks an event, it sends a frame with its own CAN ID whose first 3 data bytes are `{seq, delta_ticks_lo, delta_ticks_hi}` (`uint8_t seq`, followed by little-endian `int16_t delta_ticks` since that sync's SOF), followed by up to `5` user bytes (Classic CAN) or up to `61` user bytes (CAN-FD when `fd = true`).
+3. The client's clock offset cancels out, and the server converts its own hardware TX timestamp of that sync to `micros()` and adds the signed delta. Because `delta_ticks` is signed (`int16_t`), `timestampNow()` + `markEventAt()` works accurately even if a new sync frame arrives between sampling and transmission.
 
-Notes:
- - The sync ID is the only reserved ID (standard 11 bit). Every other frame from a client is an event; IDs are yours to choose (11 or 29 bit) but two clients must never share one.
- - Call the setup functions before `begin()`. All nodes must use the same baudrate and sync ID.
- - An event frame has 3 bytes of sync info and up to 5 user bytes. A frame with fewer than 3 data bytes is not an event and still comes out of `read()` on the server.
+**Unsynced fallback behavior:**
+If a client has not yet received a sync frame—or if the sync server stops transmitting for longer than `32,768` ticks (`~262 ms` at `8 us/tick`)—the client **continues transmitting** event packets so sensor/application data is not lost:
+ - `timeSyncValid()` returns `false` while unsynced.
+ - `delta_ticks` (`buf[1..2]`) is set to `INT16_MIN` (`-32768` / `0x8000`, bytes `00 80` in little-endian) as an out-of-range sentinel.
+ - Post-processors and `getTimeSyncEvent()` consumers should check for `delta_ticks == -32768` (`0x8000`) to distinguish unsynced fallback frames from time-aligned frames.
+
+**Notes:**
+ - The sync ID is the only reserved ID (standard 11-bit).
+ - Call `timeSyncServer()` / `timeSyncClient()` and `setFrameFormat()` before `begin()`. All nodes must use the same baudrate and sync ID.
+ - `markEvent(..., fd = true)` requires the peripheral to be initialized with `FD_NO_BRS` or `FD_BRS` (`fd = false` sends Classic CAN frames even on an FD-configured bus).
+ - Note that CAN-FD DLC steps jump from 12 to 16 bytes (and 16, 20, 24, 32, 48, 64), so frames longer than 8 total bytes (`3 + len`) are zero-padded on the wire to the next valid FD DLC size.
+ - A frame with fewer than 3 data bytes is not treated as an event and still comes out of `read()` on the server.
  - A client uses its highest standard filter bank for the sync ID; `getFilterBankCount(STD)` returns one less there.
- - The timestamp tick is ~8 us (a function of the baudrate only). Clients refuse to report if their last sync is older than ~250 ms.
- - `timeSyncDropped()` counts events the server could not resolve. Changing the baudrate while running changes the tick length.
+ - The timestamp tick is ~8 us (a function of the nominal baudrate only). `timeSyncTickNs()` returns the exact tick length in nanoseconds.
+ - `timeSyncDropped()` counts events the server could not resolve (unknown/expired `seq` or full event ring buffer). Changing the baudrate while running changes the tick length.
  - Not supported on STM32C5, whose HAL uses a different FDCAN API than this library.
+ - To send non-time-synced data while keeping identical payload offsets, call `markUnsyncedEvent(id, data, len, fd)`. It sends the standard 3-byte header with `seq = 0` and `delta = -32768` (`0x8000`) without requiring an active sync, allowing parsers to use one packet layout and check `delta == -32768` to identify unsynced frames.
 
 ## Error handling (FDCAN only)
 `begin()` returns `false` when something is wrong and `getLastError()` / `errorString()` say what:
@@ -280,4 +290,3 @@ Can.getLastError();  Can.clearError();  Can.resetStats();  Can.isBusOff();
    Receiving any frame resets the count, since then someone else is on the bus. `setAutoRetransmission(false)` gives one-shot transmission.
  - After bus-off the node rejoins the bus by itself (`setAutoBusOffRecovery(false)` to disable). Watch `busOffEvents`.
  - See the `ErrorHandling` example.
-

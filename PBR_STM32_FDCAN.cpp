@@ -2426,12 +2426,19 @@ bool STM32_CAN::timeSyncValid() {
   return (uint16_t) (timestampNow() - ts.lastRxTs) < 0x8000U;
 }
 
-bool STM32_CAN::markEvent(uint32_t id, const uint8_t *data, uint8_t len) {
-  return markEventAt(timestampNow(), id, data, len);
+bool STM32_CAN::markEvent(uint32_t id, const uint8_t *data, uint8_t len, bool fd) {
+  return markEventAt(timestampNow(), id, data, len, fd);
 }
 
-bool STM32_CAN::markEventAt(uint16_t timestamp, uint32_t id, const uint8_t *data, uint8_t len) {
-  if (ts.role != TS_CLIENT || !_can.handle.Instance || len > 5) {
+bool STM32_CAN::markEventAt(uint16_t timestamp, uint32_t id, const uint8_t *data, uint8_t len, bool fd) {
+  if (ts.role != TS_CLIENT || !_can.handle.Instance) {
+    return false;
+  }
+  if (fd && _can.handle.Init.FrameFormat == FRAME_FORMAT::CLASSIC) {
+    return false;  // cannot send FD frames if peripheral was initialized in CLASSIC mode
+  }
+  const uint8_t maxLen = fd ? 61 : 5;
+  if (len > maxLen) {
     return false;
   }
   const bool extended = id > 0x7FF;
@@ -2450,20 +2457,59 @@ bool STM32_CAN::markEventAt(uint16_t timestamp, uint32_t id, const uint8_t *data
   const uint16_t rxTs = ts.lastRxTs;
   __set_PRIMASK(primask);
 
-  /** refuse if the sync is too old: the 16 bit counter math would alias after half a wrap */
+  int16_t delta;
   if (!have || (uint16_t) (timestampNow() - rxTs) >= 0x8000U) {
-    return false;
+    ts.haveSync = false;
+    delta = INT16_MIN;  // -32768 (0x8000) sentinel when unsynced
+  } else {
+    delta = (int16_t) (uint16_t) (timestamp - rxTs);
   }
-  const int16_t delta = (int16_t) (uint16_t) (timestamp - rxTs);
 
   CAN_message_t m;
   m.id = id;
   m.len = 3 + len;
   m.flags.extended = extended;
   m.flags.remote = false;
-  m.flags.fd_frame = false;
-  m.flags.fd_rateswitch = false;
+  m.flags.fd_frame = fd;
+  m.flags.fd_rateswitch = fd && (_can.handle.Init.FrameFormat == FRAME_FORMAT::FD_BRS);
   m.buf[0] = seq;
+  m.buf[1] = (uint8_t) ((uint16_t) delta & 0xFF);
+  m.buf[2] = (uint8_t) ((uint16_t) delta >> 8);
+  for (uint8_t i = 0; i < len; i++) {
+    m.buf[3 + i] = data[i];
+  }
+  return write(m);
+}
+
+bool STM32_CAN::markUnsyncedEvent(uint32_t id, const uint8_t *data, uint8_t len, bool fd) {
+  if (!_can.handle.Instance) {
+    return false;
+  }
+  if (fd && _can.handle.Init.FrameFormat == FRAME_FORMAT::CLASSIC) {
+    return false;  // cannot send FD frames if peripheral was initialized in CLASSIC mode
+  }
+  const uint8_t maxLen = fd ? 61 : 5;
+  if (len > maxLen) {
+    return false;
+  }
+  const bool extended = id > 0x7FF;
+  if (!extended && ts.role != TS_OFF && id == ts.syncId) {
+    return false;  // the sync ID is reserved when time sync is active
+  }
+  if (len && !data) {
+    return false;
+  }
+
+  const int16_t delta = INT16_MIN;  // -32768 (0x8000) unsynced sentinel
+
+  CAN_message_t m;
+  m.id = id;
+  m.len = 3 + len;
+  m.flags.extended = extended;
+  m.flags.remote = false;
+  m.flags.fd_frame = fd;
+  m.flags.fd_rateswitch = fd && (_can.handle.Init.FrameFormat == FRAME_FORMAT::FD_BRS);
+  m.buf[0] = 0;  // unused seq
   m.buf[1] = (uint8_t) ((uint16_t) delta & 0xFF);
   m.buf[2] = (uint8_t) ((uint16_t) delta >> 8);
   for (uint8_t i = 0; i < len; i++) {
@@ -2570,11 +2616,12 @@ bool STM32_CAN::timeSyncOnRx(const CAN_message_t &msg) {
   TimeSyncEvent &ev = ts.evRing[ts.evHead & 15];
   ev.id = msg.id;
   ev.extended = msg.flags.extended;
-  ev.len = msg.len - 3;
-  for (uint8_t i = 0; i < 5; i++) {
-    ev.data[i] = (i < ev.len) ? msg.buf[3 + i] : 0;
+  ev.synced = (delta != INT16_MIN);
+  ev.len = (msg.len - 3 > sizeof(ev.data)) ? sizeof(ev.data) : (msg.len - 3);
+  for (uint8_t i = 0; i < ev.len; i++) {
+    ev.data[i] = msg.buf[3 + i];
   }
-  ev.time_us = slot.us + (uint32_t) tsTicksToUs(delta, ts.tickNs);
+  ev.time_us = ev.synced ? (slot.us + (uint32_t) tsTicksToUs(delta, ts.tickNs)) : 0;
   STM32_CAN_TS_BARRIER();
   ts.evHead = (uint8_t) (ts.evHead + 1);
   return true;

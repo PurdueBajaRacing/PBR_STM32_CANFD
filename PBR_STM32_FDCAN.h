@@ -236,9 +236,10 @@ typedef struct CAN_stats_t {
 typedef struct TimeSyncEvent {
   uint32_t id;       // CAN ID the client sent it with (this is the event's identity)
   bool extended;     // true if it was a 29 bit ID
-  uint8_t len;       // number of user data bytes, 0..5
-  uint8_t data[5];   // user data bytes
+  uint8_t len;       // number of user data bytes, 0..5 (classic) or 0..61 (FD)
+  uint8_t data[61];  // user data bytes
   uint32_t time_us;  // when the event happened, in the SERVER's micros() timebase (wraps like micros())
+  bool synced;
 } TimeSyncEvent;
 #endif
 
@@ -499,9 +500,12 @@ public:
   /** CLIENT: timestamp "now" and send an event frame with CAN ID id (> 0x7FF = extended ID).
      *  len is at most 5. Returns false if no recent sync has been received yet (or it is older than
      *  ~250 ms), if the ID is the sync ID, or if the frame could not be queued. Safe to call from an interrupt. */
-  bool markEvent(uint32_t id, const uint8_t *data = nullptr, uint8_t len = 0);
+  bool markEvent(uint32_t id, const uint8_t *data = nullptr, uint8_t len = 0, bool fd = false);
   /** CLIENT: same, but for a time previously captured with timestampNow() (e.g. in a GPIO ISR). */
-  bool markEventAt(uint16_t timestamp, uint32_t id, const uint8_t *data = nullptr, uint8_t len = 0);
+  bool markEventAt(uint16_t timestamp, uint32_t id, const uint8_t *data = nullptr, uint8_t len = 0, bool fd = false);
+  /** CLIENT: send a non-time-synced frame using the uniform 3-byte event header (seq = 0, delta = INT16_MIN).
+     *  Keeps payload offsets identical to markEvent() without requiring an active sync or touching sync state. */
+  bool markUnsyncedEvent(uint32_t id, const uint8_t *data = nullptr, uint8_t len = 0, bool fd = false);
   uint16_t timestampNow();
 
   /** CLIENT: true while a sync frame newer than ~250 ms is available. SERVER: true once running. */
