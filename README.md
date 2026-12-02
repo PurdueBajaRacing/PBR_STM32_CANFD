@@ -26,11 +26,10 @@ to same folder with sketch and haven `#define HAL_CAN_MODULE_ENABLED` there. See
 ### Setup
 The sketch needs include in the header to use the library.
 ```Cpp
-#include "STM32_CAN.h"
+#include "PBR_STM32_FDCAN.h"
 ```
 Use constructor to set which CAN interface and pins to use.
 ```Cpp
-STM32_CAN Can1( CAN1 ); //by peripheral. Uses first pin defined in arduino PeripheralPins maps
 STM32_CAN Can1( PA11 /* rx pin */, PA12 /* tx pin */); //by arduino digital pin number. Finds matching peripheral automatically
 STM32_CAN Can1( PA_11, PA_12 ); //by PinName. Finds matching peripheral automatically
 ```
@@ -39,10 +38,6 @@ Can convert between the two with `digitalPinToPinName()` and `pinNametoDigitalPi
 
 Tx pin may be defined as `PNUM_NOT_DEFINED` (digital pin number) or `NC` (PinName). Then only Rx is setup, allowing a listen only mode.
 
-The original method by choosing from 3 sets of fixed pin combinations can still be used as well for compatibility (not for FDCAN devices).
-```Cpp
-STM32_CAN Can1( CAN1, DEF );
-```
 Depending on the STM32 model, there is CAN1, CAN2 and CAN3 available.
 The pins are:
  - CAN1
