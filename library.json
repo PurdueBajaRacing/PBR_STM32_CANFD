@@ -1,6 +1,6 @@
 {
     "name": "PBR_STM32_FDCAN",
-    "version": "1.4.1",
+    "version": "1.5.1",
     "description": "CAN-FD library for newer families of the STM32. Specifically for Purdue Baja Racing's Custom DAQ system",
     "keywords": [
         "can",
